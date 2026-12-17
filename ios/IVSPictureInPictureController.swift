@@ -529,6 +529,22 @@ public class IVSPictureInPictureController: NSObject {
         
         let contentSource: AVPictureInPictureController.ContentSource
         let usesSampleBufferSource = options.sourceView == .remote && sampleBufferVideoCallView != nil
+
+        // GO-1370: a viewer's controller belongs to the sample-buffer layer, not to the view that hosts it. When the
+        // seller drops and rejoins, the source attaches to a new stream and lands here again with the controller
+        // still alive. Building a second AVPictureInPictureController on the same layer made AVKit log "Expect this
+        // to only be set once." and then crashed in objc_retain as the first one went away. Keep the controller (and
+        // an open PiP window) and only move the layer under the new view.
+        if usesSampleBufferSource, let bufferView = sampleBufferVideoCallView, pipController != nil, pipContentSource != nil {
+            attachSampleBufferView(bufferView, to: sourceView)
+            print("🖼️ [PiP] Re-hosted sample-buffer layer under new source view; reusing PiP controller")
+            aggressivePreWarm { [weak self] in
+                guard let self = self else { return }
+                print("🖼️ [PiP] Re-setup complete, isPictureInPicturePossible: \(self.pipController?.isPictureInPicturePossible ?? false)")
+            }
+            return
+        }
+
         if usesSampleBufferSource, let bufferView = sampleBufferVideoCallView {
             // Viewer PiP: sample-buffer playback source. Unlike the video-call
             // API, the system draws its own controls (close, restore) on this

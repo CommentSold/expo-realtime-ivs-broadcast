@@ -1048,6 +1048,8 @@ class IVSStageManager: NSObject, IVSStageStreamDelegate, IVSStageStrategy, IVSSt
                 let pid = participant.info.participantId
                 delegate?.stageManagerDidEmitEvent(eventName: "onParticipantLeft", body: ["participantId": pid])
             }
+            // GO-1370: every device on this stage dies with it; release the PiP frame source before they do.
+            releasePiPDevice()
             self.participants.removeAll()
 
             // Detach BEFORE leaving. `leave()` runs SDK teardown that can call
@@ -1843,6 +1845,31 @@ class IVSStageManager: NSObject, IVSStageStreamDelegate, IVSStageStrategy, IVSSt
         }
     }
     
+    /// GO-1370: release the PiP frame source when its stream goes away.
+    ///
+    /// `currentPiPDevice` is a strong reference to a participant's `IVSImageDevice`. When that participant's streams are
+    /// removed or the participant leaves, IVS tears the device down, and the next re-attach (`attachToDevice` or
+    /// `setupFrameCallbackOnDevice`) used to message it (`oldDevice.setOnFrameCallback(nil)`), which crashed in
+    /// `objc_retain` when a seller dropped and rejoined as a new participant. Called from the delegate callbacks that
+    /// announce the removal, while IVS still guarantees the device is alive, so the callback is cleared there and the
+    /// reference dropped. The PiP window itself and its source-view validity are left alone: a viewer watching in the
+    /// window keeps it open, and the next video stream attaches to a clean slate.
+    private func releasePiPDeviceIfRemoved(urns removedUrns: [String]) {
+        guard let urn = currentPiPSourceDeviceUrn, removedUrns.contains(urn) else { return }
+        releasePiPDevice()
+    }
+
+    /// Drops the PiP frame source whatever its URN. Used when the whole stage goes (`leaveStage`), whose devices all
+    /// die with it, so a rejoin never messages the old stage's device. Leaves the PiP window and source validity alone.
+    private func releasePiPDevice() {
+        if let device = currentPiPDevice {
+            device.setOnFrameCallback(nil)
+            print("🖼️ [PiP] Released frame source for device: \(currentPiPSourceDeviceUrn ?? "unknown")")
+        }
+        currentPiPDevice = nil
+        currentPiPSourceDeviceUrn = nil
+    }
+
     /// Called by ExpoIVSRemoteStreamView when a stream finishes rendering
     func notifyRemoteStreamRendered() {
         if #available(iOS 15.0, *) {
@@ -2114,6 +2141,7 @@ extension IVSStageManager {
 
         if let leavingParticipant = self.participants.first(where: { $0.info.participantId == participant.participantId }) {
             let removedUrns = leavingParticipant.streams.map { $0.device.descriptor().urn }
+            releasePiPDeviceIfRemoved(urns: removedUrns)
             for viewWrapper in self.remoteViews {
                 if let view = viewWrapper.value, let renderedUrn = view.currentRenderedDeviceUrn, removedUrns.contains(renderedUrn) {
                     print("🧠 [MANAGER] A participant left. Commanding their view to clear.")
@@ -2124,6 +2152,11 @@ extension IVSStageManager {
 
         // Remove the participant from our state.
         self.participants.removeAll { $0.info.participantId == participant.participantId }
+
+        // The leaver may have been the PiP source; attach to another participant's video if there is one.
+        if #available(iOS 15.0, *) {
+            updatePiPSourceIfNeeded()
+        }
 
         // Emit event to JS
         delegate?.stageManagerDidEmitEvent(eventName: "onParticipantLeft", body: ["participantId": participant.participantId])
@@ -2188,6 +2221,7 @@ extension IVSStageManager {
         if participant.isLocal { return }
         
         let removedUrns = streams.map { $0.device.descriptor().urn }
+        releasePiPDeviceIfRemoved(urns: removedUrns)
 
         for viewWrapper in self.remoteViews {
             if let view = viewWrapper.value, let renderedUrn = view.currentRenderedDeviceUrn, removedUrns.contains(renderedUrn) {
