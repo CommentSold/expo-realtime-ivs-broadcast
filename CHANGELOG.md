@@ -2,6 +2,15 @@
 
 All notable changes to `expo-realtime-ivs-broadcast`.
 
+## 1.0.1
+
+- ios: fix a crash (`EXC_BAD_ACCESS` in `objc_retain`) when a live seller dropped and rejoined as a new
+  participant while viewer PiP was on. The PiP frame source kept a reference to the departed participant's
+  device and messaged it on re-attach ("Detached from previous device"). It is now released when the
+  participant's streams are removed, the participant leaves or the stage is left, so the next stream attaches
+  cleanly and the PiP window stays open meanwhile. A participant leaving also re-points PiP to another
+  participant's video if there is one.
+
 ## 1.0.0
 
 First stable release of the CommentSold fork, hardened for the IVS Real-Time **viewer**
